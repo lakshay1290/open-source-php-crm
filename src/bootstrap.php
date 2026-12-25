@@ -42,7 +42,9 @@ function query(PDO $db, string $sql, array $params = []): PDOStatement
 
 function redirect(string $target = '?'): never
 {
-    header('Location: ' . $target, true, 303);
+    // An empty query-only redirect can retain the original query in some HTTP clients.
+    // Use an explicit dashboard query to clear the preceding module/action.
+    header('Location: ' . ($target === '?' ? '?view=dashboard' : $target), true, 303);
     exit;
 }
 

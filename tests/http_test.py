@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix="stepcrm-http-") as directory:
             status, _, body = request("?module=follow_ups&due=due")
             check("2000-01-01 09:00:00" in body, "Due filter failed")
             status, _, body = post("?module=follow_ups&action=complete&id=1", {})
-            check(status == 200 and "Follow-up completed." in body, "Complete follow-up failed")
+            check(status == 200 and "Follow-up completed." in body and "Recruitment dashboard" in body, f"Complete follow-up redirect failed (HTTP {status})")
             check("No matching records" in request("?module=follow_ups&due=due")[2], "Completed follow-up still due")
             check(request("?module=leads&action=edit&id=invalid")[0] == 400, "Invalid ID should be rejected")
             check(request("storage/crm.sqlite")[0] == 404, "Private storage path exposed")

@@ -24,9 +24,9 @@ function pageStart(string $title): void {
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= e($title) ?> | StepCRM</title><link rel="stylesheet" href="app.css"></head>
-<body><div class="shell"><header class="header"><a class="brand" href="?">Step<span>CRM</span></a>
+<body><div class="shell"><header class="header"><a class="brand" href="?view=dashboard">Step<span>CRM</span></a>
 <?php if (!empty($_SESSION['uid'])): ?>
-<nav aria-label="Main navigation"><a href="?">Dashboard</a><a href="?module=employers">Employers</a><a href="?module=leads">Leads</a><a href="?module=requirements">Hiring</a><a href="?module=follow_ups">Follow-ups</a></nav>
+<nav aria-label="Main navigation"><a href="?view=dashboard">Dashboard</a><a href="?module=employers">Employers</a><a href="?module=leads">Leads</a><a href="?module=requirements">Hiring</a><a href="?module=follow_ups">Follow-ups</a></nav>
 <form method="post" action="?action=logout" class="logout"><?= csrfField() ?><button class="quiet">Sign out</button></form>
 <?php endif; ?></header><main>
 <?php if (isset($_SESSION['flash'])): [$msg, $err] = $_SESSION['flash']; unset($_SESSION['flash']); ?>
