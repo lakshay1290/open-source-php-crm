@@ -26,3 +26,7 @@
 /backups/
 /vendor/
 .DS_Store
+__pycache__/
+*.pyc
+# Never publish downloaded CRM exports.
+stepcrm-*.csv

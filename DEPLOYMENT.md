@@ -19,3 +19,6 @@ The community edition is a separate SQLite application. No MySQL production impo
 - Extract the ZIP. Upload its **contents** (including hidden files such as .gitignore), not the ZIP archive itself. Do not upload your installed storage folder or a production backup.
 - Review the file list and commit to your public repository. For a repository with an existing README or license, replace those files only if you agree with the new content.
 - Run the test workflow, try the application locally, fix any problems and document releases when ready.
+
+## Updating an existing Community Edition
+Keep the SQLite database in its private location and back it up first. Version 0.2.0 uses the same schema as the initial version; no import or migration is required. Replace the community code (not any production website or CRM), test against a private copy, and verify login and CSV behavior before deployment. Never commit the database or downloaded CSVs.

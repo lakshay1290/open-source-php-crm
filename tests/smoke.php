@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/catalog.php';
+require dirname(__DIR__) . '/src/listing.php';
 if (PHP_SAPI !== 'cli') exit(1);
 
 function check(bool $condition, string $message): void {
@@ -40,6 +41,36 @@ try {
     catch (InvalidArgumentException $e) {}
     try { query($db, 'DELETE FROM employers WHERE id=1'); throw new RuntimeException('Deleted referenced employer'); }
     catch (PDOException $e) {}
+    // Search by related employer, literal wildcard handling and status filter.
+    check(listCount($db, 'requirements', ['q'=>'example employer','status'=>'open'])===1, 'Related employer search failed');
+    check(listCount($db, 'requirements', ['status'=>'filled'])===0, 'Status filtering failed');
+    check(listCount($db, 'requirements', ['q'=>'%'])===0, 'Search wildcard was not literal');
+    check(listCount($db, 'requirements', ['q'=>"' OR 1=1 --"])===0, 'Unsafe search');
+    check(listCount($db, 'follow_ups', ['q'=>'Example Candidate'])===1, 'Related candidate search failed');
+    $clock = new DateTimeImmutable('2030-01-01 10:00:00', crmTimeZone());
+    check(listCount($db, 'follow_ups', ['due'=>'due'], $clock)===1, 'Due filter failed');
+    $clock = new DateTimeImmutable('2029-12-31 10:00:00', crmTimeZone());
+    check(listCount($db, 'follow_ups', ['due'=>'upcoming'], $clock)===1, 'Upcoming filter failed');
+    check(completePendingFollowup($db, 1), 'Quick completion failed');
+    check(!completePendingFollowup($db, 1), 'Quick completion is not idempotent');
+    check(listCount($db, 'follow_ups', ['due'=>'upcoming'], $clock)===0, 'Completed item still in upcoming');
+    check(recordValue(listRecords($db,'requirements',[])[0],$c['requirements'],'employer_id')==='Example Employer', 'Relation display failed');
+    check(safeCsvCell(' =2+2') === "' =2+2", 'Formula injection guard failed');
+    check(safeCsvCell('Safe text') === 'Safe text', 'Ordinary CSV value changed');
+    $stream = fopen('php://temp','w+');
+    writeListCsv($stream, $c['requirements'], listRecords($db,'requirements',[]));
+    rewind($stream);
+    check(fgetcsv($stream, 0, ',', '"', '')[0] === 'Job title', 'CSV header invalid');
+    check(fgetcsv($stream, 0, ',', '"', '')[1] === 'Example Employer', 'CSV relation invalid');
+    fclose($stream);
+    // Pagination returns stable, non-overlapping pages.
+    for ($i=0; $i<52; $i++) {
+        query($db, 'INSERT INTO employers(company_name) VALUES(?)', ['Synthetic ' . $i]);
+    }
+    $first = listRecords($db,'employers',[],50);
+    $second = listRecords($db,'employers',[],50,50);
+    check(count($first)===50 && count($second)===3, 'Pagination size failed');
+    check(!array_intersect(array_column($first,'id'),array_column($second,'id')), 'Pagination overlap');
     query($db, 'DELETE FROM follow_ups WHERE id=1');
     query($db, 'DELETE FROM leads WHERE id=1');
     check((int)$db->query('SELECT COUNT(*) FROM leads')->fetchColumn()===0, 'Delete failed');

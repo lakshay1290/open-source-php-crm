@@ -4,6 +4,18 @@ declare(strict_types=1);
 function db(bool $initialize = false): PDO
 {
     $path = getenv('CRM_DB_PATH') ?: dirname(__DIR__) . '/storage/crm.sqlite';
+    $parent = realpath(dirname($path));
+    $public = realpath(dirname(__DIR__) . '/public');
+    $existing = realpath($path);
+    if ($parent === false || $public === false) {
+        throw new RuntimeException('Invalid database directory.');
+    }
+    $resolved = $existing !== false ? $existing : $parent . DIRECTORY_SEPARATOR . basename($path);
+    if ($parent === $public || str_starts_with($parent, $public . DIRECTORY_SEPARATOR)
+        || $resolved === $public || str_starts_with($resolved, $public . DIRECTORY_SEPARATOR)) {
+        throw new RuntimeException('The database must be outside the public directory.');
+    }
+    $path = $resolved;
     if (!$initialize && !is_file($path)) {
         throw new RuntimeException('Database has not been initialized.');
     }
@@ -44,7 +56,8 @@ function startSession(): void
         'httponly' => true, 'samesite' => 'Lax',
     ]);
     session_start();
-    if (isset($_SESSION['seen']) && time() - (int)$_SESSION['seen'] > 3600) {
+    if ((isset($_SESSION['seen']) && time() - (int)$_SESSION['seen'] > 3600)
+        || (isset($_SESSION['uid']) && time() - (int)($_SESSION['authenticated_at'] ?? 0) > 28800)) {
         $_SESSION = [];
         session_regenerate_id(true);
     }
@@ -72,6 +85,9 @@ function stringInput(string $key, int $max = 255): string
         throw new InvalidArgumentException('Invalid input.');
     }
     $value = trim($value);
+    if (!preg_match('//u', $value) || str_contains($value, "\0")) {
+        throw new InvalidArgumentException('Invalid text encoding.');
+    }
     if (strlen($value) > $max) {
         throw new InvalidArgumentException('Input exceeds the allowed length.');
     }
@@ -110,14 +126,20 @@ function authenticate(PDO $db, string $username, string $password): bool
     }
     if ((int)$row['locked_until'] > time()) return false;
     if (!password_verify($password, $row['password_hash'])) {
-        $attempts = (int)$row['failed_attempts'] + 1;
-        query($db, 'UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?',
-            [$attempts >= 5 ? 0 : $attempts, $attempts >= 5 ? time() + 300 : 0, $row['id']]);
+        // Increment in SQL to avoid losing failures from simultaneous requests.
+        $now = time();
+        query($db, 'UPDATE users SET
+            locked_until=CASE WHEN failed_attempts+1>=5 THEN ? ELSE locked_until END,
+            failed_attempts=CASE WHEN failed_attempts+1>=5 THEN 0 ELSE failed_attempts+1 END
+            WHERE id=? AND locked_until<=?', [$now + 300, $row['id'], $now]);
         return false;
     }
-    query($db, 'UPDATE users SET failed_attempts = 0, locked_until = 0 WHERE id = ?', [$row['id']]);
+    $hash = password_needs_rehash($row['password_hash'], PASSWORD_DEFAULT) ? password_hash($password, PASSWORD_DEFAULT) : $row['password_hash'];
+    $updated = query($db, 'UPDATE users SET failed_attempts=0, locked_until=0, password_hash=? WHERE id=? AND locked_until<=? AND password_hash=?',
+        [$hash, $row['id'], time(), $row['password_hash']]);
+    if ($updated->rowCount() !== 1) return false;
     session_regenerate_id(true);
     $_SESSION = ['uid' => (int)$row['id'], 'username' => $row['username'],
-        'seen' => time(), 'csrf' => bin2hex(random_bytes(32))];
+        'seen' => time(), 'authenticated_at' => time(), 'csrf' => bin2hex(random_bytes(32))];
     return true;
 }

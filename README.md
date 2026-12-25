@@ -1,5 +1,7 @@
 # StepCRM Community
 
+![PHP checks](https://github.com/lakshay1290/open-source-php-crm/actions/workflows/ci.yml/badge.svg)
+
 A small, self-hosted recruitment CRM in PHP, adapted from the candidate lead, employer, hiring requirement and follow-up workflows of an existing private recruitment system. The community edition is a fresh, independent implementation with an empty database; it is not a copy of the production deployment.
 
 ## Features
@@ -8,8 +10,11 @@ A small, self-hosted recruitment CRM in PHP, adapted from the candidate lead, em
 - Employer contact records and candidate lead tracking
 - Hiring requirements linked to employers, including vacancy counts and status
 - Follow-ups for employers or candidate leads: schedule, edit, complete or cancel
-- Dashboard with record counts and pending follow-ups
-- Record editing, deletion confirmation, relational integrity and paginated lists
+- Dashboard with due and next-seven-day follow-up counts, plus one-click completion
+- Literal text search, status filters, schedule filters and paginated lists
+- Filtered CSV export of displayed columns (up to 5,000 records), with spreadsheet formula-prefix protection
+- Record editing, deletion confirmation and relational integrity
+- Login hardening: concurrent-failure accounting, password rehashing, idle and maximum session lifetimes
 
 ## Requirements
 
@@ -46,24 +51,38 @@ By default the SQLite file is created at `storage/crm.sqlite`, outside the web d
 
 Changing the time zone after saving records does not convert existing scheduled times. Choose it before entering records.
 
+## Using the CRM
+
+1. Add an employer and a candidate lead.
+2. Open Hiring to create a role and specify the employer, vacancy count and location.
+3. Schedule a follow-up against either the lead or the employer.
+4. Use the dashboard to see pending work and mark completed follow-ups.
+5. Use Search and Status to find records. The follow-up Schedule filter selects pending records that are due or scheduled within the next seven days. Text search is literal; case-insensitive matching uses SQLite's built-in ASCII case folding.
+6. Export CSV downloads the filtered list columns, not a complete database backup. Treat the file as private recruitment data. A leading apostrophe is added to formula-like fields to reduce spreadsheet injection risk.
+
+### Upgrading from the initial version
+
+Back up your private database before deployment. This update does not change the database schema. Replace the application files outside the public document root and retain your existing private database. Sign in again after the update if necessary. Never commit a database or a generated CSV.
+
 ## Test
 
 ```sh
 php tests/smoke.php
+python3 tests/http_test.py
 find . -name '*.php' -print0 | xargs -0 -n1 php -l
 ```
 
-The smoke test creates a temporary isolated database and exercises major record workflows with invented data; it never opens the live database. The repository includes a GitHub Actions workflow to run lint and tests.
+Both tests create temporary isolated databases with invented data; neither opens the live database. The HTTP test starts a loopback-only PHP server and exercises authentication, CSRF, forms, query filters, CSV, follow-up completion and logout. GitHub Actions runs lint and both tests. Python 3 is required only for the HTTP test.
 
 ## Project scope
 
 This edition is intentionally small: one administrator, SQLite, no uploads or integrations, no production database migration. It does not include the original site's website, payroll, role-specific portals, email/WhatsApp delivery, resume uploads, backup integration, customer records or hosting configuration. Follow-up type labels are for tracking only; the application does not place calls or send messages.
 
-See [SOURCE_NOTES.md](SOURCE_NOTES.md) for the workflow provenance and [SECURITY.md](SECURITY.md) for limitations and safe publishing. This is a new initial release, not an audited production deployment.
+See [SOURCE_NOTES.md](SOURCE_NOTES.md) for the workflow provenance and [SECURITY.md](SECURITY.md) for limitations and safe publishing. This is an early community version (0.2.0), not an audited production deployment. See [CHANGELOG.md](CHANGELOG.md) for changes.
 
 ## Contributing
 
-Issues and pull requests are welcome. Explain the expected behavior and include steps to reproduce. Never put real recruitment information, credentials or databases in an issue or pull request. Run the smoke test and PHP lint before proposing changes.
+Issues and pull requests are welcome. Explain the expected behavior and include steps to reproduce. Never put real recruitment information, credentials or databases in an issue or pull request. Read [CONTRIBUTING.md](CONTRIBUTING.md) and run all tests before proposing changes.
 
 ## License
 

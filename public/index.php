@@ -2,6 +2,14 @@
 declare(strict_types=1);
 require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/catalog.php';
+require dirname(__DIR__) . '/src/listing.php';
+ini_set('display_errors', '0');
+set_exception_handler(function (Throwable $e): void {
+    // Keep potentially sensitive exception details out of the HTTP response.
+    error_log('StepCRM: unhandled ' . get_class($e));
+    http_response_code(500);
+    echo 'Unexpected error. Please try again later.';
+});
 
 header('Content-Type: text/html; charset=UTF-8');
 header('Cache-Control: no-store');
@@ -49,6 +57,11 @@ if ($method === 'POST' && $action === 'logout') {
     session_regenerate_id(true);
     redirect('?');
 }
+if (!empty($_SESSION['uid']) && !query($db, 'SELECT id FROM users WHERE id=?', [(int)$_SESSION['uid']])->fetchColumn()) {
+    $_SESSION = [];
+    session_regenerate_id(true);
+    redirect('?');
+}
 if (empty($_SESSION['uid'])) {
     if ($method === 'POST' && $action === 'login') {
         try {
@@ -84,8 +97,9 @@ if ($module === '') {
     $cards = [
         ['Candidate leads', (int)$db->query('SELECT COUNT(*) FROM leads')->fetchColumn(), 'leads'],
         ['Employers', (int)$db->query('SELECT COUNT(*) FROM employers')->fetchColumn(), 'employers'],
-        ['Open requirements', (int)$db->query("SELECT COUNT(*) FROM requirements WHERE status='open'")->fetchColumn(), 'requirements'],
-        ['Due follow-ups', (int)query($db, "SELECT COUNT(*) FROM follow_ups WHERE status='pending' AND scheduled_at<=?", [nowLocal()])->fetchColumn(), 'follow_ups'],
+        ['Open requirements', (int)$db->query("SELECT COUNT(*) FROM requirements WHERE status='open'")->fetchColumn(), 'requirements&status=open'],
+        ['Due follow-ups', listCount($db, 'follow_ups', ['due'=>'due']), 'follow_ups&due=due'],
+        ['Next 7 days', listCount($db, 'follow_ups', ['due'=>'upcoming']), 'follow_ups&due=upcoming'],
     ];
     $upcoming = $db->query("SELECT f.*, l.candidate_name, e.company_name FROM follow_ups f LEFT JOIN leads l ON f.lead_id=l.id LEFT JOIN employers e ON f.employer_id=e.id WHERE f.status='pending' ORDER BY f.scheduled_at LIMIT 15")->fetchAll();
     pageStart('Dashboard'); ?>
@@ -93,8 +107,8 @@ if ($module === '') {
     <div class="metrics"><?php foreach ($cards as [$label,$count,$link]): ?><a class="panel metric" href="?module=<?= e($link) ?>"><span><?= e($label) ?></span><strong><?= e($count) ?></strong></a><?php endforeach; ?></div>
     <section class="panel"><div class="heading"><h2>Pending follow-ups</h2><a class="button secondary" href="?module=follow_ups&amp;action=new">Schedule follow-up</a></div>
     <?php if (!$upcoming): ?><p class="muted">No pending follow-ups. Schedule one for an employer or candidate lead.</p>
-    <?php else: ?><div class="scroll"><table><thead><tr><th>Contact</th><th>Type</th><th>Scheduled time</th><th></th></tr></thead><tbody>
-    <?php foreach ($upcoming as $row): ?><tr><td><?= e($row['candidate_name'] ?? $row['company_name']) ?></td><td><?= e(ucfirst($row['followup_type'])) ?></td><td><?= e($row['scheduled_at']) ?></td><td><a href="?module=follow_ups&amp;action=edit&amp;id=<?= e($row['id']) ?>">Open</a></td></tr><?php endforeach; ?>
+    <?php else: ?><div class="scroll"><table><thead><tr><th>Contact</th><th>Type</th><th>Scheduled time</th><th>Actions</th></tr></thead><tbody>
+    <?php foreach ($upcoming as $row): ?><tr><td><?= e($row['candidate_name'] ?? $row['company_name']) ?></td><td><?= e(ucfirst($row['followup_type'])) ?></td><td><?= e($row['scheduled_at']) ?><?php if ($row['scheduled_at'] <= nowLocal()): ?> <span class="status-tag overdue">Due</span><?php endif; ?></td><td><div class="actions compact"><a href="?module=follow_ups&amp;action=edit&amp;id=<?= e($row['id']) ?>">Open</a><form method="post" action="?module=follow_ups&amp;action=complete&amp;id=<?= e($row['id']) ?>"><?= csrfField() ?><button class="secondary small">Complete</button></form></div></td></tr><?php endforeach; ?>
     </tbody></table></div><?php endif; ?></section>
     <?php pageEnd(); exit;
 }
@@ -102,10 +116,29 @@ if (!isset($catalog[$module])) { http_response_code(404); exit('Unknown module.'
 $meta = $catalog[$module];
 $base = '?module=' . $module;
 $id = positiveId($_GET['id'] ?? '');
+if (array_key_exists('id', $_GET) && !$id) { http_response_code(400); exit('Invalid record ID.'); }
 $row = $id ? query($db, "SELECT * FROM $module WHERE id=?", [$id])->fetch() : false;
 if ($id && !$row) { http_response_code(404); exit('Record not found.'); }
 
 if ($method === 'POST') {
+    if ($action === 'export' && !$id) {
+        $filters = listFilters($module, $_GET);
+        $records = listRecords($db, $module, $filters, 5001);
+        if (count($records) > 5000) {
+            flash('More than 5,000 results. Narrow your filters before exporting.', true);
+            redirect(listUrl($module, $filters));
+        }
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="stepcrm-' . $module . '.csv"');
+        $output = fopen('php://output', 'wb');
+        writeListCsv($output, $meta, $records);
+        fclose($output);
+        exit;
+    }
+    if ($action === 'complete' && $module === 'follow_ups' && $id) {
+        flash(completePendingFollowup($db, $id) ? 'Follow-up completed.' : 'Follow-up is no longer pending.');
+        redirect('?');
+    }
     try {
         if ($action === 'save') {
             saveRecord($db, $module, $meta, $id);
@@ -167,26 +200,49 @@ if ($action === 'confirm-delete' && $id) {
 }
 if ($action !== '') { http_response_code(404); exit('Unknown action.'); }
 
+$filters = listFilters($module, $_GET);
+$spec = listingSpec($module);
+$statusOptions = $spec['status'] === null ? [] : $meta['fields'][$spec['status']][3];
 $limit = 50;
-$total = (int)$db->query("SELECT COUNT(*) FROM $module")->fetchColumn();
+$clock = new DateTimeImmutable('now', crmTimeZone());
+$total = listCount($db, $module, $filters, $clock);
 $last = max(1, (int)ceil($total/$limit));
 $page = min($last, positiveId($_GET['page'] ?? '') ?: 1);
 $offset = ($page-1)*$limit;
-$order = $module === 'follow_ups' ? 'scheduled_at ASC, id DESC' : 'id DESC';
-$rows = $db->query("SELECT * FROM $module ORDER BY $order LIMIT $limit OFFSET $offset")->fetchAll();
-$relations = [];
-foreach ($meta['fields'] as $name => $field) if ($field[1] === 'relation') $relations[$name] = relationOptions($db, $field[3]);
+$rows = listRecords($db, $module, $filters, $limit, $offset, $clock);
+$activeFilter = array_filter($filters, fn($v) => $v !== '');
 pageStart($meta['title']); ?>
-<div class="heading"><div><h1><?= e($meta['title']) ?></h1><p class="muted"><?= e($total) ?> records</p></div><a class="button primary" href="<?= e($base . '&action=new') ?>">Add <?= e($meta['one']) ?></a></div>
+<div class="heading"><div><h1><?= e($meta['title']) ?></h1><p class="muted"><?= e($total) ?> matching records</p></div><a class="button primary" href="<?= e($base . '&action=new') ?>">Add <?= e($meta['one']) ?></a></div>
 <section class="panel">
-<?php if (!$rows): ?><p class="muted">No records yet. Add a <?= e($meta['one']) ?> to get started.</p>
+<div class="list-toolbar">
+    <form method="get" action="" class="filter-form">
+        <input type="hidden" name="module" value="<?= e($module) ?>">
+        <label class="search-field">Search<input name="q" type="search" maxlength="255" value="<?= e($filters['q']) ?>" placeholder="Search name or details"></label>
+        <?php if ($statusOptions): ?>
+        <label>Status<select name="status"><option value="">All statuses</option>
+            <?php foreach ($statusOptions as $key=>$label): ?><option value="<?= e($key) ?>"<?= $filters['status']===$key ? ' selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
+        </select></label>
+        <?php endif; ?>
+        <?php if ($module === 'follow_ups'): ?>
+        <label>Schedule<select name="due">
+            <option value="">Any time</option>
+            <option value="due"<?= $filters['due']==='due'?' selected':'' ?>>Due now or overdue</option>
+            <option value="upcoming"<?= $filters['due']==='upcoming'?' selected':'' ?>>Next 7 days</option>
+        </select></label>
+        <?php endif; ?>
+        <button class="primary">Apply filters</button>
+        <?php if ($activeFilter): ?><a class="button secondary" href="<?= e($base) ?>">Clear</a><?php endif; ?>
+    </form>
+    <form method="post" action="<?= e(listUrl($module, $filters, ['action'=>'export'])) ?>"><?= csrfField() ?><button class="secondary" <?= $total === 0 ? 'disabled' : '' ?>>Export CSV</button></form>
+</div>
+<?php if ($module === 'follow_ups'): ?><p class="filter-hint">Schedule filters show pending follow-ups only. Times use <?= e(crmTimeZone()->getName()) ?>.</p><?php endif; ?>
+<?php if (!$rows): ?><p class="muted"><?= $activeFilter ? 'No matching records. Change or clear your filters.' : 'No records yet. Add a ' . e($meta['one']) . ' to get started.' ?></p>
 <?php else: ?><div class="scroll"><table><thead><tr><?php foreach ($meta['columns'] as $col): ?><th><?= e($meta['fields'][$col][0]) ?></th><?php endforeach; ?><th>Actions</th></tr></thead><tbody>
 <?php foreach ($rows as $record): ?><tr><?php foreach ($meta['columns'] as $col):
-  $val = $record[$col] ?? '';
-  if (isset($relations[$col])) $val = $relations[$col][$val] ?? '—';
-  elseif ($meta['fields'][$col][1] === 'select') $val = $meta['fields'][$col][3][$val] ?? $val;
-  ?><td><?= e($val === '' ? '—' : $val) ?></td><?php endforeach; ?>
+  $val = recordValue($record, $meta, $col);
+  $tag = $meta['fields'][$col][1] === 'select' && in_array($col, ['status','lead_status'], true);
+  ?><td><?php if ($tag): ?><span class="status-tag status-<?= e($record[$col]) ?>"><?= e($val) ?></span><?php else: ?><?= e($val === '' ? '—' : $val) ?><?php endif; ?></td><?php endforeach; ?>
 <td class="row-actions"><a href="<?= e($base . '&action=edit&id=' . $record['id']) ?>">Edit</a><a class="delete" href="<?= e($base . '&action=confirm-delete&id=' . $record['id']) ?>">Delete</a></td></tr><?php endforeach; ?></tbody></table></div>
-<?php if ($last > 1): ?><div class="pagination"><?php if ($page>1): ?><a href="<?= e($base . '&page=' . ($page-1)) ?>">Previous</a><?php endif; ?><span>Page <?= e($page) ?> of <?= e($last) ?></span><?php if ($page<$last): ?><a href="<?= e($base . '&page=' . ($page+1)) ?>">Next</a><?php endif; ?></div><?php endif; ?>
+<?php if ($last > 1): ?><div class="pagination"><?php if ($page>1): ?><a href="<?= e(listUrl($module, $filters, ['page'=>$page-1])) ?>">Previous</a><?php endif; ?><span>Page <?= e($page) ?> of <?= e($last) ?></span><?php if ($page<$last): ?><a href="<?= e(listUrl($module, $filters, ['page'=>$page+1])) ?>">Next</a><?php endif; ?></div><?php endif; ?>
 <?php endif; ?></section>
 <?php pageEnd();
