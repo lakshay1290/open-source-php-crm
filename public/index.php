@@ -4,6 +4,18 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/catalog.php';
 require dirname(__DIR__) . '/src/listing.php';
 ini_set('display_errors', '0');
+// Reject extra path segments (some servers route nonexistent files to index.php).
+// Support both the public directory URL and direct /index.php access.
+$requestedPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+$scriptPath = $_SERVER['SCRIPT_NAME'] ?? '/index.php';
+$directoryPath = rtrim(str_replace('\\', '/', dirname($scriptPath)), '/') . '/';
+if (!empty($_SERVER['PATH_INFO']) || !in_array($requestedPath, [$scriptPath, $directoryPath], true)) {
+    http_response_code(404);
+    header('Content-Type: text/plain; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo 'Not found.';
+    exit;
+}
 set_exception_handler(function (Throwable $e): void {
     // Keep potentially sensitive exception details out of the HTTP response.
     error_log('StepCRM: unhandled ' . get_class($e));

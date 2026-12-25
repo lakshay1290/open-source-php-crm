@@ -94,7 +94,10 @@ with tempfile.TemporaryDirectory(prefix="stepcrm-http-") as directory:
             check(status == 200 and "Follow-up completed." in body and "Recruitment dashboard" in body, f"Complete follow-up redirect failed (HTTP {status})")
             check("No matching records" in request("?module=follow_ups&due=due")[2], "Completed follow-up still due")
             check(request("?module=leads&action=edit&id=invalid")[0] == 400, "Invalid ID should be rejected")
-            check(request("storage/crm.sqlite")[0] == 404, "Private storage path exposed")
+            for private_path in ("storage/crm.sqlite", "src/bootstrap.php", "database/schema.sql", "index.php/storage/crm.sqlite"):
+                status, _, body = request(private_path)
+                check(status == 404, f"Invalid path {private_path} returned HTTP {status}")
+            check(request("index.php")[0] == 200, "Direct index route failed")
             check(request("?action=logout", {"csrf":csrf})[0] == 200, "Logout failed")
             check("Sign in to your CRM" in request("?module=leads")[2], "Protected route accessible after logout")
             print("All HTTP integration tests passed.")

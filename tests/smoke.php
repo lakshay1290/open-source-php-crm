@@ -74,6 +74,17 @@ try {
     query($db, 'DELETE FROM follow_ups WHERE id=1');
     query($db, 'DELETE FROM leads WHERE id=1');
     check((int)$db->query('SELECT COUNT(*) FROM leads')->fetchColumn()===0, 'Delete failed');
+    $unsafePath = dirname(__DIR__) . '/public/unsafe-test.sqlite';
+    putenv('CRM_DB_PATH=' . $unsafePath);
+    try {
+        db(true);
+        throw new RuntimeException('Database permitted in public directory');
+    } catch (RuntimeException $ex) {
+        check($ex->getMessage() === 'The database must be outside the public directory.', 'Unexpected public-path result');
+    } finally {
+        putenv('CRM_DB_PATH=' . $path);
+    }
+    check(!file_exists($unsafePath), 'Public database unexpectedly created');
     check(e('<script>') === '&lt;script&gt;', 'Escaping failed');
     echo "All smoke tests passed.\n";
 } finally {
